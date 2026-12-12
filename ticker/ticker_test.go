@@ -112,3 +112,31 @@ func loadPacket(t *testing.T, fname string) []byte {
 
 	return pkt
 }
+
+func TestSetReconnectMaxDelay(t *testing.T) {
+	tt := []struct {
+		name    string
+		val     time.Duration
+		wantErr bool
+	}{
+		{name: "above the minimum", val: 10 * time.Second},
+		{name: "exactly the minimum", val: reconnectMinDelay},
+		{name: "below the minimum", val: 2 * time.Second, wantErr: true},
+		{name: "zero", val: 0, wantErr: true},
+		{name: "negative", val: -time.Second, wantErr: true},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			ticker := New("api_key", "access_token")
+			err := ticker.SetReconnectMaxDelay(tc.val)
+			if tc.wantErr {
+				require.Error(t, err)
+				require.Equal(t, defaultReconnectMaxDelay, ticker.reconnectMaxDelay, "a rejected value must not be stored")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.val, ticker.reconnectMaxDelay)
+		})
+	}
+}
