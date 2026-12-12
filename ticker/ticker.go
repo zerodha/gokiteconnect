@@ -195,7 +195,7 @@ func (t *Ticker) SetAutoReconnect(val bool) {
 
 // SetReconnectMaxDelay sets maximum auto reconnect delay.
 func (t *Ticker) SetReconnectMaxDelay(val time.Duration) error {
-	if val > reconnectMinDelay {
+	if val < reconnectMinDelay {
 		return fmt.Errorf("ReconnectMaxDelay can't be less than %fms", reconnectMinDelay.Seconds()*1000)
 	}
 
