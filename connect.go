@@ -18,6 +18,7 @@ type PlainResponse struct {
 type Client struct {
 	apiKey      string
 	accessToken string
+	token       string
 	debug       bool
 	baseURI     string
 	appName     string
@@ -198,6 +199,11 @@ func (c *Client) SetAccessToken(accessToken string) {
 	c.accessToken = accessToken
 }
 
+// SetToken sets the Personal Access Token (PAT) to the Kite Connect instance.
+func (c *Client) SetToken(token string) {
+	c.token = token
+}
+
 // GetLoginURL gets Kite Connect login endpoint.
 func (c *Client) GetLoginURL() string {
 	return fmt.Sprintf("%s/connect/login?api_key=%s&v=%s", kiteBaseURI, c.apiKey, kiteHeaderVersion)
@@ -236,7 +242,9 @@ func (c *Client) doEnvelope(method, uri string, params url.Values, headers http.
 	headers.Add("X-Kite-Version", kiteHeaderVersion)
 	headers.Add("User-Agent", c.userAgent())
 
-	if c.apiKey != "" && c.accessToken != "" {
+	if c.token != "" {
+		headers.Add("Authorization", fmt.Sprintf("token %s", c.token))
+	} else if c.apiKey != "" && c.accessToken != "" {
 		authHeader := fmt.Sprintf("token %s:%s", c.apiKey, c.accessToken)
 		headers.Add("Authorization", authHeader)
 	}
@@ -256,7 +264,9 @@ func (c *Client) do(method, uri string, params url.Values, headers http.Header) 
 	headers.Add("X-Kite-Version", kiteHeaderVersion)
 	headers.Add("User-Agent", c.userAgent())
 
-	if c.apiKey != "" && c.accessToken != "" {
+	if c.token != "" {
+		headers.Add("Authorization", fmt.Sprintf("token %s", c.token))
+	} else if c.apiKey != "" && c.accessToken != "" {
 		authHeader := fmt.Sprintf("token %s:%s", c.apiKey, c.accessToken)
 		headers.Add("Authorization", authHeader)
 	}
@@ -272,7 +282,9 @@ func (c *Client) doRaw(method, uri string, reqBody []byte, headers http.Header) 
 	headers.Add("X-Kite-Version", kiteHeaderVersion)
 	headers.Add("User-Agent", c.userAgent())
 
-	if c.apiKey != "" && c.accessToken != "" {
+	if c.token != "" {
+		headers.Add("Authorization", fmt.Sprintf("token %s", c.token))
+	} else if c.apiKey != "" && c.accessToken != "" {
 		authHeader := fmt.Sprintf("token %s:%s", c.apiKey, c.accessToken)
 		headers.Add("Authorization", authHeader)
 	}
