@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 )
 
@@ -18,6 +19,7 @@ type PlainResponse struct {
 type Client struct {
 	apiKey      string
 	accessToken string
+	tokenMu     sync.RWMutex
 	debug       bool
 	baseURI     string
 	appName     string
@@ -195,7 +197,26 @@ func (c *Client) SetTimeout(timeout time.Duration) {
 
 // SetAccessToken sets the access token to the Kite Connect instance.
 func (c *Client) SetAccessToken(accessToken string) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
 	c.accessToken = accessToken
+}
+
+// getAccessToken returns a snapshot of the current access token.
+func (c *Client) getAccessToken() string {
+	c.tokenMu.RLock()
+	defer c.tokenMu.RUnlock()
+	return c.accessToken
+}
+
+// authorizationHeader returns the Authorization header value for the current
+// access token, or an empty string when the token is not set.
+func (c *Client) authorizationHeader() string {
+	accessToken := c.getAccessToken()
+	if c.apiKey != "" && accessToken != "" {
+		return fmt.Sprintf("token %s:%s", c.apiKey, accessToken)
+	}
+	return ""
 }
 
 // GetLoginURL gets Kite Connect login endpoint.
@@ -236,8 +257,7 @@ func (c *Client) doEnvelope(method, uri string, params url.Values, headers http.
 	headers.Add("X-Kite-Version", kiteHeaderVersion)
 	headers.Add("User-Agent", c.userAgent())
 
-	if c.apiKey != "" && c.accessToken != "" {
-		authHeader := fmt.Sprintf("token %s:%s", c.apiKey, c.accessToken)
+	if authHeader := c.authorizationHeader(); authHeader != "" {
 		headers.Add("Authorization", authHeader)
 	}
 
@@ -256,8 +276,7 @@ func (c *Client) do(method, uri string, params url.Values, headers http.Header) 
 	headers.Add("X-Kite-Version", kiteHeaderVersion)
 	headers.Add("User-Agent", c.userAgent())
 
-	if c.apiKey != "" && c.accessToken != "" {
-		authHeader := fmt.Sprintf("token %s:%s", c.apiKey, c.accessToken)
+	if authHeader := c.authorizationHeader(); authHeader != "" {
 		headers.Add("Authorization", authHeader)
 	}
 
@@ -272,8 +291,7 @@ func (c *Client) doRaw(method, uri string, reqBody []byte, headers http.Header) 
 	headers.Add("X-Kite-Version", kiteHeaderVersion)
 	headers.Add("User-Agent", c.userAgent())
 
-	if c.apiKey != "" && c.accessToken != "" {
-		authHeader := fmt.Sprintf("token %s:%s", c.apiKey, c.accessToken)
+	if authHeader := c.authorizationHeader(); authHeader != "" {
 		headers.Add("Authorization", authHeader)
 	}
 
