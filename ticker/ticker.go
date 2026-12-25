@@ -600,8 +600,12 @@ func (t *Ticker) processTextMessage(inp []byte) {
 	}
 
 	if msg.Type == messageError {
-		// Trigger text error
-		t.triggerError(fmt.Errorf(msg.Data.(string)))
+		// Trigger text error. The payload is not guaranteed to be a string.
+		errMsg, ok := msg.Data.(string)
+		if !ok {
+			errMsg = fmt.Sprintf("%v", msg.Data)
+		}
+		t.triggerError(fmt.Errorf("%s", errMsg))
 	} else if msg.Type == messageOrder {
 		// Parse order update data
 		order := struct {
@@ -645,9 +649,17 @@ func (t *Ticker) splitPackets(inp []byte) [][]byte {
 
 	j := 2
 	for i := 0; i < int(pktLen); i++ {
-		pLen := binary.BigEndian.Uint16(inp[j : j+2])
-		pkts = append(pkts, inp[j+2:j+2+int(pLen)])
-		j = j + 2 + int(pLen)
+		// Stop on a truncated header or a length that runs past the buffer.
+		if j+2 > len(inp) {
+			break
+		}
+		pLen := int(binary.BigEndian.Uint16(inp[j : j+2]))
+		end := j + 2 + pLen
+		if end > len(inp) {
+			break
+		}
+		pkts = append(pkts, inp[j+2:end])
+		j = end
 	}
 
 	return pkts
@@ -655,6 +667,10 @@ func (t *Ticker) splitPackets(inp []byte) [][]byte {
 
 // Parse parses a tick byte array into a tick struct.
 func parsePacket(b []byte) (models.Tick, error) {
+	if len(b) < 4 {
+		return models.Tick{}, fmt.Errorf("invalid packet length %d", len(b))
+	}
+
 	var (
 		tk         = binary.BigEndian.Uint32(b[0:4])
 		seg        = tk & 0xFF
@@ -701,6 +717,11 @@ func parsePacket(b []byte) (models.Tick, error) {
 		}
 
 		return tick, nil
+	}
+
+	// The quote parser reads up to byte 44, so reject shorter packets.
+	if len(b) < 44 {
+		return models.Tick{}, fmt.Errorf("invalid packet length %d", len(b))
 	}
 
 	// Parse mode quote.

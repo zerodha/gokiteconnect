@@ -183,6 +183,10 @@ func (c *Client) formatHistoricalData(inp historicalDataReceived) ([]HistoricalD
 	var data []HistoricalData
 
 	for _, i := range inp.Candles {
+		if len(i) < 6 {
+			return data, NewError(GeneralError, fmt.Sprintf("Error decoding response: candle has %d fields, expected at least 6", len(i)), nil)
+		}
+
 		var (
 			ds     string
 			open   float64
