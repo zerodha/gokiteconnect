@@ -83,7 +83,7 @@ func TestClientSetters(t *testing.T) {
 
 	// Set access token
 	client.SetAccessToken(customAccessToken)
-	if client.accessToken != customAccessToken {
+	if client.getAccessToken() != customAccessToken {
 		t.Errorf("Access token is not set properly.")
 	}
 
