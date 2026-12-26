@@ -7,6 +7,7 @@ package kiteconnect
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/ioutil"
 	"log"
@@ -156,12 +157,20 @@ func (h *httpClient) DoEnvelope(method, url string, params url.Values, headers h
 	return err
 }
 
+// newParseError reports a response that could not be decoded. The message keeps
+// the historical "Error parsing response" prefix and appends the underlying
+// decoding error, so callers can see why parsing failed (for example an
+// unexpected timestamp format, or a missing time zone database).
+func newParseError(err error) error {
+	return NewError(DataError, fmt.Sprintf("Error parsing response: %v", err), nil)
+}
+
 func readEnvelope(resp HTTPResponse, obj interface{}) error {
 	// Successful request, but error envelope.
 	if resp.Response.StatusCode >= http.StatusBadRequest {
 		var e errorEnvelope
 		if err := json.Unmarshal(resp.Body, &e); err != nil {
-			return NewError(DataError, "Error parsing response.", nil)
+			return newParseError(err)
 		}
 
 		return newError(e.ErrorType, e.Message, resp.Response.StatusCode, e.Data)
@@ -172,7 +181,7 @@ func readEnvelope(resp HTTPResponse, obj interface{}) error {
 	envl.Data = obj
 
 	if err := json.Unmarshal(resp.Body, &envl); err != nil {
-		return NewError(DataError, "Error parsing response.", nil)
+		return newParseError(err)
 	}
 
 	return nil
@@ -188,7 +197,7 @@ func (h *httpClient) DoJSON(method, url string, params url.Values, headers http.
 	// We now unmarshal the body.
 	if err := json.Unmarshal(resp.Body, &obj); err != nil {
 		h.hLog.Printf("Error parsing JSON response: %v | %s", err, resp.Body)
-		return resp, NewError(DataError, "Error parsing response.", nil)
+		return resp, newParseError(err)
 	}
 
 	return resp, nil
