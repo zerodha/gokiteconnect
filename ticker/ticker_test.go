@@ -3,6 +3,7 @@ package kiteticker
 import (
 	"encoding/base64"
 	"io/ioutil"
+	"net/url"
 	"testing"
 	"time"
 
@@ -111,4 +112,20 @@ func loadPacket(t *testing.T, fname string) []byte {
 	require.Nil(t, err)
 
 	return pkt
+}
+
+func TestServeReturnsOnDialFailureWithoutAutoReconnect(t *testing.T) {
+	ticker := New("api_key", "access_token")
+	u, err := url.Parse("ws://127.0.0.1:1/")
+	require.Nil(t, err)
+	ticker.SetRootURL(*u)
+	ticker.SetAutoReconnect(false)
+
+	var gotErr error
+	ticker.OnError(func(err error) { gotErr = err })
+
+	// A failed dial with auto-reconnect disabled should report the error
+	// through OnError and return, not fall through to a nil connection.
+	ticker.Serve()
+	require.NotNil(t, gotErr)
 }

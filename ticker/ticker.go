@@ -307,6 +307,7 @@ func (t *Ticker) ServeWithContext(ctx context.Context) {
 					t.reconnectAttempt++
 					continue
 				}
+				return
 			}
 
 			// Close the connection when its done.
