@@ -127,5 +127,8 @@ func (ts *TestSuite) TestGetMFInstruments(t *testing.T) {
 		if mInstr.Tradingsymbol == "" {
 			t.Errorf("Incorrect data loaded. %v", err)
 		}
+		if mInstr.MinimumAdditionalPurchaseAmount == 0 {
+			t.Errorf("MinimumAdditionalPurchaseAmount not loaded for %v", mInstr.Tradingsymbol)
+		}
 	}
 }

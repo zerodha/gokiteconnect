@@ -103,7 +103,7 @@ type MFInstrument struct {
 	RedemtpionAllowed               bool        `csv:"redemption_allowed"`
 	MinimumPurchaseAmount           float64     `csv:"minimum_purchase_amount"`
 	PurchaseAmountMultiplier        float64     `csv:"purchase_amount_multiplier"`
-	MinimumAdditionalPurchaseAmount float64     `csv:"additional_purchase_multiple"`
+	MinimumAdditionalPurchaseAmount float64     `csv:"minimum_additional_purchase_amount"`
 	MinimumRedemptionQuantity       float64     `csv:"minimum_redemption_quantity"`
 	RedemptionQuantityMultiplier    float64     `csv:"redemption_quantity_multiplier"`
 	DividendType                    string      `csv:"dividend_type"`
