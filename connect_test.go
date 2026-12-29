@@ -87,6 +87,13 @@ func TestClientSetters(t *testing.T) {
 		t.Errorf("Access token is not set properly.")
 	}
 
+	// Set token (PAT)
+	customToken := "sometoken"
+	client.SetToken(customToken)
+	if client.token != customToken {
+		t.Errorf("Token is not set properly.")
+	}
+
 	// Set custom HTTP Client
 	client.SetHTTPClient(customHTTPClient)
 	if client.httpClient.GetClient().client != customHTTPClient {
