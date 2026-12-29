@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 )
 
@@ -17,6 +18,7 @@ type PlainResponse struct {
 // Client represents interface for Kite Connect client.
 type Client struct {
 	apiKey      string
+	tokenMu     sync.RWMutex // guards accessToken
 	accessToken string
 	debug       bool
 	baseURI     string
@@ -194,8 +196,17 @@ func (c *Client) SetTimeout(timeout time.Duration) {
 }
 
 // SetAccessToken sets the access token to the Kite Connect instance.
+// It is safe to call while other requests are in progress.
 func (c *Client) SetAccessToken(accessToken string) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
 	c.accessToken = accessToken
+}
+
+func (c *Client) getAccessToken() string {
+	c.tokenMu.RLock()
+	defer c.tokenMu.RUnlock()
+	return c.accessToken
 }
 
 // GetLoginURL gets Kite Connect login endpoint.
@@ -236,8 +247,8 @@ func (c *Client) doEnvelope(method, uri string, params url.Values, headers http.
 	headers.Add("X-Kite-Version", kiteHeaderVersion)
 	headers.Add("User-Agent", c.userAgent())
 
-	if c.apiKey != "" && c.accessToken != "" {
-		authHeader := fmt.Sprintf("token %s:%s", c.apiKey, c.accessToken)
+	if token := c.getAccessToken(); c.apiKey != "" && token != "" {
+		authHeader := fmt.Sprintf("token %s:%s", c.apiKey, token)
 		headers.Add("Authorization", authHeader)
 	}
 
@@ -256,8 +267,8 @@ func (c *Client) do(method, uri string, params url.Values, headers http.Header) 
 	headers.Add("X-Kite-Version", kiteHeaderVersion)
 	headers.Add("User-Agent", c.userAgent())
 
-	if c.apiKey != "" && c.accessToken != "" {
-		authHeader := fmt.Sprintf("token %s:%s", c.apiKey, c.accessToken)
+	if token := c.getAccessToken(); c.apiKey != "" && token != "" {
+		authHeader := fmt.Sprintf("token %s:%s", c.apiKey, token)
 		headers.Add("Authorization", authHeader)
 	}
 
@@ -272,8 +283,8 @@ func (c *Client) doRaw(method, uri string, reqBody []byte, headers http.Header) 
 	headers.Add("X-Kite-Version", kiteHeaderVersion)
 	headers.Add("User-Agent", c.userAgent())
 
-	if c.apiKey != "" && c.accessToken != "" {
-		authHeader := fmt.Sprintf("token %s:%s", c.apiKey, c.accessToken)
+	if token := c.getAccessToken(); c.apiKey != "" && token != "" {
+		authHeader := fmt.Sprintf("token %s:%s", c.apiKey, token)
 		headers.Add("Authorization", authHeader)
 	}
 

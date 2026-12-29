@@ -1,6 +1,8 @@
 package kiteconnect
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -128,4 +130,18 @@ func (ts *TestSuite) TestGetMFInstruments(t *testing.T) {
 			t.Errorf("Incorrect data loaded. %v", err)
 		}
 	}
+}
+
+func TestGetInstrumentsReturnsAPIError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"status":"error","error_type":"TokenException","message":"bad token"}`))
+	}))
+	defer srv.Close()
+
+	c := New("test_api_key")
+	c.SetBaseURI(srv.URL)
+
+	_, err := c.GetInstruments()
+	require.Equal(t, Error{Code: http.StatusForbidden, ErrorType: TokenError, Message: "bad token"}, err)
 }
