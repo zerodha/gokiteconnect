@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -22,7 +23,17 @@ type Mode string
 
 // Ticker is a Kite connect ticker instance.
 type Ticker struct {
+	// Conn is replaced on every reconnect. Accessing it directly isn't
+	// synchronized with the ticker, so prefer the Ticker methods.
 	Conn *websocket.Conn
+
+	// mu guards Conn, accessToken, subscribedTokens and cancel. It is never
+	// held during network calls or callbacks.
+	mu sync.RWMutex
+	// writeMu serializes writes, since a websocket connection supports only one
+	// writer at a time, and keeps subscribedTokens in the order of the writes.
+	// It is always acquired before mu.
+	writeMu sync.Mutex
 
 	apiKey      string
 	accessToken string
@@ -153,6 +164,8 @@ const (
 )
 
 var (
+	errNotConnected = errors.New("ticker is not connected")
+
 	// Default ticker url.
 	tickerURL = url.URL{Scheme: "wss", Host: "ws.kite.trade"}
 )
@@ -180,6 +193,8 @@ func (t *Ticker) SetRootURL(u url.URL) {
 
 // SetAccessToken set access token.
 func (t *Ticker) SetAccessToken(aToken string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.accessToken = aToken
 }
 
@@ -195,7 +210,7 @@ func (t *Ticker) SetAutoReconnect(val bool) {
 
 // SetReconnectMaxDelay sets maximum auto reconnect delay.
 func (t *Ticker) SetReconnectMaxDelay(val time.Duration) error {
-	if val > reconnectMinDelay {
+	if val < reconnectMinDelay {
 		return fmt.Errorf("ReconnectMaxDelay can't be less than %fms", reconnectMinDelay.Seconds()*1000)
 	}
 
@@ -259,7 +274,12 @@ func (t *Ticker) Serve() {
 // routine.
 func (t *Ticker) ServeWithContext(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
+	t.mu.Lock()
 	t.cancel = cancel
+	t.mu.Unlock()
+
+	// Close the connection when its done.
+	defer t.closeConn()
 
 	for {
 		select {
@@ -284,40 +304,40 @@ func (t *Ticker) ServeWithContext(ctx context.Context) {
 				time.Sleep(nextDelay)
 
 				// Close the previous connection if exists
-				if t.Conn != nil {
-					t.Conn.Close()
-				}
+				t.closeConn()
 			}
 
 			// Prepare ticker URL with required params.
 			q := t.url.Query()
 			q.Set("api_key", t.apiKey)
+			t.mu.RLock()
 			q.Set("access_token", t.accessToken)
+			t.mu.RUnlock()
 			t.url.RawQuery = q.Encode()
 
-			// create a dialer
-			d := websocket.DefaultDialer
+			// Copy the default dialer as it's shared by the whole program.
+			d := *websocket.DefaultDialer
 			d.HandshakeTimeout = t.connectTimeout
 			conn, _, err := d.Dial(t.url.String(), nil)
 			if err != nil {
 				t.triggerError(err)
 
-				// If auto reconnect is enabled then try reconneting else return error
-				if t.autoReconnect {
-					t.reconnectAttempt++
-					continue
+				// If auto reconnect is enabled then try reconnecting else stop.
+				if !t.autoReconnect {
+					return
 				}
+
+				t.reconnectAttempt++
+				continue
 			}
 
-			// Close the connection when its done.
-			defer func() {
-				if t.Conn != nil {
-					t.Conn.Close()
-				}
-			}()
+			// Set on close handler
+			conn.SetCloseHandler(t.handleClose)
 
 			// Assign the current connection to the instance.
+			t.mu.Lock()
 			t.Conn = conn
+			t.mu.Unlock()
 
 			// Trigger connect callback.
 			t.triggerConnect()
@@ -333,23 +353,25 @@ func (t *Ticker) ServeWithContext(ctx context.Context) {
 			// Set current time as last ping time
 			t.lastPingTime.Set(time.Now())
 
-			// Set on close handler
-			t.Conn.SetCloseHandler(t.handleClose)
-
 			var wg sync.WaitGroup
 
 			// Receive ticker data in a go routine.
 			wg.Add(1)
-			go t.readMessage(ctx, &wg)
+			go t.readMessage(ctx, &wg, conn)
 
 			// Run watcher to check last ping time and reconnect if required
 			if t.autoReconnect {
 				wg.Add(1)
-				go t.checkConnection(ctx, &wg)
+				go t.checkConnection(ctx, &wg, conn)
 			}
 
 			// Wait for go routines to finish before doing next reconnect
 			wg.Wait()
+
+			// The connection is gone, so stop unless auto reconnect is enabled.
+			if !t.autoReconnect {
+				return
+			}
 		}
 	}
 }
@@ -411,7 +433,7 @@ func (t *Ticker) triggerOrderUpdate(order kiteconnect.Order) {
 }
 
 // Periodically check for last ping time and initiate reconnect if applicable.
-func (t *Ticker) checkConnection(ctx context.Context, wg *sync.WaitGroup) {
+func (t *Ticker) checkConnection(ctx context.Context, wg *sync.WaitGroup, conn *websocket.Conn) {
 	defer wg.Done()
 	for {
 		select {
@@ -425,9 +447,7 @@ func (t *Ticker) checkConnection(ctx context.Context, wg *sync.WaitGroup) {
 			// existing connection and reconnect
 			if time.Since(t.lastPingTime.Get()) > dataTimeoutInterval {
 				// Close the current connection without waiting for close frame
-				if t.Conn != nil {
-					t.Conn.Close()
-				}
+				conn.Close()
 
 				// Increase reconnect attempt for next reconnection
 				t.reconnectAttempt++
@@ -439,14 +459,14 @@ func (t *Ticker) checkConnection(ctx context.Context, wg *sync.WaitGroup) {
 }
 
 // readMessage reads the data in a loop.
-func (t *Ticker) readMessage(ctx context.Context, wg *sync.WaitGroup) {
+func (t *Ticker) readMessage(ctx context.Context, wg *sync.WaitGroup, conn *websocket.Conn) {
 	defer wg.Done()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		default:
-			mType, msg, err := t.Conn.ReadMessage()
+			mType, msg, err := conn.ReadMessage()
 			if err != nil {
 				t.triggerError(fmt.Errorf("Error reading data: %v", err))
 				return
@@ -478,14 +498,54 @@ func (t *Ticker) readMessage(ctx context.Context, wg *sync.WaitGroup) {
 
 // Close tries to close the connection gracefully. If the server doesn't close it
 func (t *Ticker) Close() error {
-	return t.Conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+
+	return t.write(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
 }
 
 // Stop the ticker instance and all the goroutines it has spawned.
 func (t *Ticker) Stop() {
-	if t.cancel != nil {
-		t.cancel()
+	t.mu.RLock()
+	cancel := t.cancel
+	t.mu.RUnlock()
+
+	if cancel != nil {
+		cancel()
 	}
+}
+
+func (t *Ticker) closeConn() {
+	t.mu.RLock()
+	conn := t.Conn
+	t.mu.RUnlock()
+
+	if conn != nil {
+		conn.Close()
+	}
+}
+
+// write sends a message on the current connection. writeMu must be held.
+func (t *Ticker) write(messageType int, data []byte) error {
+	t.mu.RLock()
+	conn := t.Conn
+	t.mu.RUnlock()
+
+	if conn == nil {
+		return errNotConnected
+	}
+
+	return conn.WriteMessage(messageType, data)
+}
+
+// writeInput sends a ticker command. writeMu must be held.
+func (t *Ticker) writeInput(inp tickerInput) error {
+	out, err := json.Marshal(inp)
+	if err != nil {
+		return err
+	}
+
+	return t.write(websocket.TextMessage, out)
 }
 
 // Subscribe subscribes tick for the given list of tokens.
@@ -494,20 +554,13 @@ func (t *Ticker) Subscribe(tokens []uint32) error {
 		return nil
 	}
 
-	out, err := json.Marshal(tickerInput{
-		Type: "subscribe",
-		Val:  tokens,
-	})
-	if err != nil {
-		return err
-	}
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
 
 	// Store tokens to current subscriptions
-	for _, ts := range tokens {
-		t.subscribedTokens[ts] = modeEmpty
-	}
+	t.storeMode(modeEmpty, tokens)
 
-	return t.Conn.WriteMessage(websocket.TextMessage, out)
+	return t.writeInput(tickerInput{Type: "subscribe", Val: tokens})
 }
 
 // Unsubscribe unsubscribes tick for the given list of tokens.
@@ -516,20 +569,17 @@ func (t *Ticker) Unsubscribe(tokens []uint32) error {
 		return nil
 	}
 
-	out, err := json.Marshal(tickerInput{
-		Type: "unsubscribe",
-		Val:  tokens,
-	})
-	if err != nil {
-		return err
-	}
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
 
 	// Remove tokens from current subscriptions
+	t.mu.Lock()
 	for _, ts := range tokens {
 		delete(t.subscribedTokens, ts)
 	}
+	t.mu.Unlock()
 
-	return t.Conn.WriteMessage(websocket.TextMessage, out)
+	return t.writeInput(tickerInput{Type: "unsubscribe", Val: tokens})
 }
 
 // SetMode changes mode for given list of tokens and mode.
@@ -538,54 +588,57 @@ func (t *Ticker) SetMode(mode Mode, tokens []uint32) error {
 		return nil
 	}
 
-	out, err := json.Marshal(tickerInput{
-		Type: "mode",
-		Val:  []interface{}{mode, tokens},
-	})
-	if err != nil {
-		return err
-	}
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
 
 	// Set mode in current subscriptions stored
+	t.storeMode(mode, tokens)
+
+	return t.writeInput(tickerInput{Type: "mode", Val: []interface{}{mode, tokens}})
+}
+
+func (t *Ticker) storeMode(mode Mode, tokens []uint32) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	for _, ts := range tokens {
 		t.subscribedTokens[ts] = mode
 	}
-
-	return t.Conn.WriteMessage(websocket.TextMessage, out)
 }
 
 // Resubscribe resubscribes to the current stored subscriptions
 func (t *Ticker) Resubscribe() error {
+	// Hold off other subscription changes until all the messages are sent. The
+	// stored subscriptions aren't modified, so they survive a failed write.
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+
 	var tokens []uint32
-	modes := map[Mode][]uint32{
-		ModeFull:  []uint32{},
-		ModeQuote: []uint32{},
-		ModeLTP:   []uint32{},
-	}
+	modes := map[Mode][]uint32{}
 
 	// Make a map of mode and corresponding tokens
+	t.mu.RLock()
 	for to, mo := range t.subscribedTokens {
 		tokens = append(tokens, to)
 		if mo != modeEmpty {
 			modes[mo] = append(modes[mo], to)
 		}
 	}
+	t.mu.RUnlock()
 
-	fmt.Println("Subscribe again: ", tokens, t.subscribedTokens)
+	if len(tokens) == 0 {
+		return nil
+	}
 
 	// Subscribe to tokens
-	if len(tokens) > 0 {
-		if err := t.Subscribe(tokens); err != nil {
-			return err
-		}
+	if err := t.writeInput(tickerInput{Type: "subscribe", Val: tokens}); err != nil {
+		return err
 	}
 
 	// Set mode to tokens
 	for mo, tos := range modes {
-		if len(tos) > 0 {
-			if err := t.SetMode(mo, tos); err != nil {
-				return err
-			}
+		if err := t.writeInput(tickerInput{Type: "mode", Val: []interface{}{mo, tos}}); err != nil {
+			return err
 		}
 	}
 
@@ -601,7 +654,7 @@ func (t *Ticker) processTextMessage(inp []byte) {
 
 	if msg.Type == messageError {
 		// Trigger text error
-		t.triggerError(fmt.Errorf(msg.Data.(string)))
+		t.triggerError(fmt.Errorf("%v", msg.Data))
 	} else if msg.Type == messageOrder {
 		// Parse order update data
 		order := struct {
@@ -619,7 +672,11 @@ func (t *Ticker) processTextMessage(inp []byte) {
 
 // parseBinary parses the packets to ticks.
 func (t *Ticker) parseBinary(inp []byte) ([]models.Tick, error) {
-	pkts := t.splitPackets(inp)
+	pkts, err := t.splitPackets(inp)
+	if err != nil {
+		return nil, err
+	}
+
 	var ticks []models.Tick
 
 	for _, pkt := range pkts {
@@ -635,26 +692,44 @@ func (t *Ticker) parseBinary(inp []byte) ([]models.Tick, error) {
 }
 
 // splitPackets splits packet dump to individual tick packet.
-func (t *Ticker) splitPackets(inp []byte) [][]byte {
+func (t *Ticker) splitPackets(inp []byte) ([][]byte, error) {
 	var pkts [][]byte
 	if len(inp) < 2 {
-		return pkts
+		return pkts, nil
 	}
 
 	pktLen := binary.BigEndian.Uint16(inp[0:2])
 
 	j := 2
 	for i := 0; i < int(pktLen); i++ {
-		pLen := binary.BigEndian.Uint16(inp[j : j+2])
-		pkts = append(pkts, inp[j+2:j+2+int(pLen)])
-		j = j + 2 + int(pLen)
+		if len(inp) < j+2 {
+			return nil, fmt.Errorf("truncated message: missing length of packet %d of %d", i+1, pktLen)
+		}
+
+		pLen := int(binary.BigEndian.Uint16(inp[j : j+2]))
+		j += 2
+		if len(inp) < j+pLen {
+			return nil, fmt.Errorf("truncated message: packet %d of %d needs %d bytes, got %d", i+1, pktLen, pLen, len(inp)-j)
+		}
+
+		pkts = append(pkts, inp[j:j+pLen])
+		j += pLen
 	}
 
-	return pkts
+	return pkts, nil
 }
 
 // Parse parses a tick byte array into a tick struct.
 func parsePacket(b []byte) (models.Tick, error) {
+	// Anything that isn't an LTP or index packet is read as a quote packet.
+	switch len(b) {
+	case modeLTPLength, modeQuoteIndexPacketLength, modeFullIndexLength:
+	default:
+		if len(b) < modeQuoteLength {
+			return models.Tick{}, fmt.Errorf("unexpected packet length: %d", len(b))
+		}
+	}
+
 	var (
 		tk         = binary.BigEndian.Uint32(b[0:4])
 		seg        = tk & 0xFF

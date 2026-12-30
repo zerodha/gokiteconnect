@@ -2,6 +2,8 @@ package kiteconnect
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/google/go-querystring/query"
@@ -406,4 +408,30 @@ func (ts *TestSuite) TestIssue64(t *testing.T) {
 	if !ord.ExchangeTimestamp.Equal(outOrd.ExchangeTimestamp.Time) {
 		t.Errorf("Incorrect timestamp parsing.\nwant:\t%v\ngot:\t%v", ord.ExchangeTimestamp, outOrd.ExchangeTimestamp)
 	}
+}
+
+func TestCancelOrderSendsParentOrderID(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.String())
+		w.Write([]byte(`{"status":"success","data":{"order_id":"1"}}`))
+	}))
+	defer srv.Close()
+
+	c := New("test_api_key")
+	c.SetBaseURI(srv.URL)
+	parent := "42"
+
+	_, err := c.CancelOrder(VarietyCO, "1", &parent)
+	require.NoError(t, err)
+	_, err = c.ExitOrder(VarietyCO, "1", &parent)
+	require.NoError(t, err)
+	_, err = c.CancelOrder(VarietyRegular, "1", nil)
+	require.NoError(t, err)
+
+	require.Equal(t, []string{
+		"DELETE /orders/co/1?parent_order_id=42",
+		"DELETE /orders/co/1?parent_order_id=42",
+		"DELETE /orders/regular/1",
+	}, got)
 }

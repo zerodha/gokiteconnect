@@ -298,6 +298,11 @@ func (c *Client) parseInstruments(data interface{}, url string, params url.Value
 		return err
 	}
 
+	// Errors are returned as a JSON envelope instead of CSV.
+	if resp.Response.StatusCode >= http.StatusBadRequest {
+		return readEnvelope(resp, nil)
+	}
+
 	// Unmarshal CSV response to instruments
 	if err = gocsv.UnmarshalBytes(resp.Body, data); err != nil {
 		return NewError(GeneralError, fmt.Sprintf("Error parsing csv response: %v", err), nil)
