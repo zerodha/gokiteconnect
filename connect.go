@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -155,7 +156,7 @@ const (
 	URIGetOHLC  string = "/quote/ohlc"
 )
 
-// New creates a new Kite Connect client.
+// New creates a new Kite Connect client. apiKey can be empty if the access token is a Personal Access Token (PAT).
 func New(apiKey string) *Client {
 	client := &Client{
 		apiKey:  apiKey,
@@ -193,17 +194,18 @@ func (c *Client) SetTimeout(timeout time.Duration) {
 	hClient.Timeout = timeout
 }
 
-// SetAccessToken sets the access token to the Kite Connect instance.
+// SetAccessToken sets the access token or Personal Access Token (PAT) to the Kite Connect instance.
 func (c *Client) SetAccessToken(accessToken string) {
 	c.accessToken = accessToken
 }
 
-// GetLoginURL gets Kite Connect login endpoint.
+// GetLoginURL gets Kite Connect login endpoint. It needs a regular api_key and does not work with a PAT.
 func (c *Client) GetLoginURL() string {
 	return fmt.Sprintf("%s/connect/login?api_key=%s&v=%s", kiteBaseURI, c.apiKey, kiteHeaderVersion)
 }
 
 // GetLoginURL gets Kite Connect login endpoint with redirect params appended.
+// It needs a regular api_key and does not work with a PAT.
 func (c *Client) GetLoginURLWithparams(p url.Values) string {
 	return fmt.Sprintf("%s/connect/login?api_key=%s&v=%s&redirect_params=%s",
 		kiteBaseURI, c.apiKey, kiteHeaderVersion, url.QueryEscape(p.Encode()))
@@ -222,6 +224,29 @@ func (c *Client) userAgent() string {
 	return fmt.Sprintf("%s/%s", name, version)
 }
 
+// isPAT checks if the token is a Personal Access Token (PAT). A PAT always starts with `pat-`.
+func isPAT(token string) bool {
+	return strings.HasPrefix(token, "pat-")
+}
+
+// requireConnectApp returns an error unless the client uses a regular Kite Connect app, and not a PAT.
+func (c *Client) requireConnectApp() error {
+	if c.apiKey == "" || isPAT(c.apiKey) || isPAT(c.accessToken) {
+		return NewError(InputError, "This method needs a regular Kite Connect `api_key`. It does not work with a PAT.", nil)
+	}
+	return nil
+}
+
+// addAuthHeader adds the Authorization header for the access token, if one is set.
+func (c *Client) addAuthHeader(headers http.Header) {
+	if isPAT(c.accessToken) {
+		// Personal Access Token already contains its api_key
+		headers.Add("Authorization", "token "+c.accessToken)
+	} else if c.apiKey != "" && c.accessToken != "" {
+		headers.Add("Authorization", fmt.Sprintf("token %s:%s", c.apiKey, c.accessToken))
+	}
+}
+
 func (c *Client) doEnvelope(method, uri string, params url.Values, headers http.Header, v interface{}) error {
 	if params == nil {
 		params = url.Values{}
@@ -236,10 +261,7 @@ func (c *Client) doEnvelope(method, uri string, params url.Values, headers http.
 	headers.Add("X-Kite-Version", kiteHeaderVersion)
 	headers.Add("User-Agent", c.userAgent())
 
-	if c.apiKey != "" && c.accessToken != "" {
-		authHeader := fmt.Sprintf("token %s:%s", c.apiKey, c.accessToken)
-		headers.Add("Authorization", authHeader)
-	}
+	c.addAuthHeader(headers)
 
 	return c.httpClient.DoEnvelope(method, c.baseURI+uri, params, headers, v)
 }
@@ -256,10 +278,7 @@ func (c *Client) do(method, uri string, params url.Values, headers http.Header) 
 	headers.Add("X-Kite-Version", kiteHeaderVersion)
 	headers.Add("User-Agent", c.userAgent())
 
-	if c.apiKey != "" && c.accessToken != "" {
-		authHeader := fmt.Sprintf("token %s:%s", c.apiKey, c.accessToken)
-		headers.Add("Authorization", authHeader)
-	}
+	c.addAuthHeader(headers)
 
 	return c.httpClient.Do(method, c.baseURI+uri, params, headers)
 }
@@ -272,10 +291,7 @@ func (c *Client) doRaw(method, uri string, reqBody []byte, headers http.Header) 
 	headers.Add("X-Kite-Version", kiteHeaderVersion)
 	headers.Add("User-Agent", c.userAgent())
 
-	if c.apiKey != "" && c.accessToken != "" {
-		authHeader := fmt.Sprintf("token %s:%s", c.apiKey, c.accessToken)
-		headers.Add("Authorization", authHeader)
-	}
+	c.addAuthHeader(headers)
 
 	return c.httpClient.DoRaw(method, c.baseURI+uri, reqBody, headers)
 }
