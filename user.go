@@ -143,6 +143,10 @@ type AllMargins struct {
 // and retrieve the `accessToken` required for all subsequent requests. The
 // response contains not just the `accessToken`, but metadata for the user who has authenticated.
 func (c *Client) GenerateSession(requestToken string, apiSecret string) (UserSession, error) {
+	if err := c.requireConnectApp(); err != nil {
+		return UserSession{}, err
+	}
+
 	// Get SHA256 checksum
 	h := sha256.New()
 	h.Write([]byte(c.apiKey + requestToken + apiSecret))
@@ -168,6 +172,10 @@ func (c *Client) GenerateSession(requestToken string, apiSecret string) (UserSes
 }
 
 func (c *Client) invalidateToken(tokenType string, token string) (bool, error) {
+	if err := c.requireConnectApp(); err != nil {
+		return false, err
+	}
+
 	var b bool
 
 	// construct url values
@@ -190,6 +198,10 @@ func (c *Client) InvalidateAccessToken() (bool, error) {
 
 // RenewAccessToken renews expired access token using valid refresh token.
 func (c *Client) RenewAccessToken(refreshToken string, apiSecret string) (UserSessionTokens, error) {
+	if err := c.requireConnectApp(); err != nil {
+		return UserSessionTokens{}, err
+	}
+
 	// Get SHA256 checksum
 	h := sha256.New()
 	h.Write([]byte(c.apiKey + refreshToken + apiSecret))

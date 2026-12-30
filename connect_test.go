@@ -3,6 +3,7 @@ package kiteconnect
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"path"
 	"reflect"
@@ -102,6 +103,185 @@ func TestClientSetters(t *testing.T) {
 	client.SetTimeout(customTimeout)
 	if client.httpClient.GetClient().client.Timeout != customTimeout {
 		t.Errorf("HTTPClient timeout is not set properly.")
+	}
+}
+
+// Synthetic Personal Access Token: pat-<24 characters>-<32 characters>
+var (
+	testPATKey    = "pat-" + strings.Repeat("a", 24)
+	testPATSecret = strings.Repeat("b", 32)
+	testPAT       = testPATKey + "-" + testPATSecret
+)
+
+// Test the Authorization header sent by every request path
+func TestAuthorizationHeader(t *testing.T) {
+	t.Parallel()
+
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data": {}}`)
+	}))
+	defer srv.Close()
+
+	tests := []struct {
+		apiKey, accessToken, want string
+	}{
+		{"", testPAT, "token " + testPAT},
+		{"api_key", testPAT, "token " + testPAT},
+		{testPATKey, testPATSecret, "token " + testPATKey + ":" + testPATSecret},
+		{"api_key", "access_token", "token api_key:access_token"},
+		{"", "access_token", ""},
+	}
+	for _, tt := range tests {
+		client := New(tt.apiKey)
+		client.SetBaseURI(srv.URL)
+		client.SetAccessToken(tt.accessToken)
+
+		requests := map[string]func() error{
+			"doEnvelope": func() error { return client.doEnvelope(http.MethodGet, "/", nil, nil, nil) },
+			"do":         func() error { _, err := client.do(http.MethodGet, "/", nil, nil); return err },
+			"doRaw":      func() error { _, err := client.doRaw(http.MethodPost, "/", nil, nil); return err },
+		}
+		for name, request := range requests {
+			got = "not called"
+			if err := request(); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if got != tt.want {
+				t.Errorf("%s with apiKey=%q, accessToken=%q: got %q, want %q", name, tt.apiKey, tt.accessToken, got, tt.want)
+			}
+		}
+	}
+}
+
+// Test that the holdings authorisation URL has the api_key of the credentials in use
+func TestHoldingsAuthRedirectURL(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data": {"request_id": "req"}}`)
+	}))
+	defer srv.Close()
+
+	for _, tt := range [][3]string{
+		{"", testPAT, testPATKey},
+		{"api_key", testPAT, testPATKey},
+		{"api_key", "access_token", "api_key"},
+	} {
+		client := New(tt[0])
+		client.SetBaseURI(srv.URL)
+		client.SetAccessToken(tt[1])
+
+		resp, err := client.InitiateHoldingsAuth(HoldingAuthParams{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := genHolAuthURL(tt[2], "req"); resp.RedirectURL != want {
+			t.Errorf("got %q, want %q", resp.RedirectURL, want)
+		}
+	}
+}
+
+// Test that the holdings authorisation URL ignores a token that is set during the request
+func TestHoldingsAuthTokenChange(t *testing.T) {
+	t.Parallel()
+
+	client := New("api_key")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		client.SetAccessToken("access_token")
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data": {"request_id": "req"}}`)
+	}))
+	defer srv.Close()
+	client.SetBaseURI(srv.URL)
+	client.SetAccessToken(testPAT)
+
+	resp, err := client.InitiateHoldingsAuth(HoldingAuthParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "https://kite.zerodha.com/connect/portfolio/authorise/holdings/" + testPATKey + "/req"; resp.RedirectURL != want {
+		t.Errorf("got %q, want %q", resp.RedirectURL, want)
+	}
+}
+
+// Test that the header and login check follow the current access token
+func TestSwitchBetweenPATAndAccessToken(t *testing.T) {
+	t.Parallel()
+
+	client := New("api_key")
+	for _, tt := range []struct {
+		accessToken, header string
+		loginAllowed        bool
+	}{
+		{"access_token", "token api_key:access_token", true},
+		{testPAT, "token " + testPAT, false},
+		{"access_token", "token api_key:access_token", true},
+		{testPAT, "token " + testPAT, false},
+		{"", "", true},
+	} {
+		client.SetAccessToken(tt.accessToken)
+		headers := http.Header{}
+		client.addAuthHeader(headers)
+		if got := headers.Get("Authorization"); got != tt.header {
+			t.Errorf("got %q, want %q", got, tt.header)
+		}
+		if err := client.requireConnectApp(); (err == nil) != tt.loginAllowed {
+			t.Errorf("login check with %q: got error %v", tt.accessToken, err)
+		}
+	}
+}
+
+// Test that login methods fail without a request, unless the client has a regular api_key
+func TestLoginMethodsNeedConnectApp(t *testing.T) {
+	t.Parallel()
+
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data": {}}`)
+	}))
+	defer srv.Close()
+
+	tests := []struct {
+		apiKey, accessToken string
+		allowed             bool
+	}{
+		{"", testPAT, false},
+		{"api_key", testPAT, false},
+		{testPATKey, testPATSecret, false},
+		{"", "", false},
+		{"api_key", "", true},
+		{"api_key", "access_token", true},
+	}
+	for _, tt := range tests {
+		client := New(tt.apiKey)
+		client.SetBaseURI(srv.URL)
+		client.SetAccessToken(tt.accessToken)
+
+		methods := map[string]func() error{
+			"GenerateSession":        func() error { _, err := client.GenerateSession("request_token", "secret"); return err },
+			"RenewAccessToken":       func() error { _, err := client.RenewAccessToken("refresh_token", "secret"); return err },
+			"InvalidateAccessToken":  func() error { _, err := client.InvalidateAccessToken(); return err },
+			"InvalidateRefreshToken": func() error { _, err := client.InvalidateRefreshToken("refresh_token"); return err },
+		}
+		for name, method := range methods {
+			requests = 0
+			err := method()
+			if tt.allowed {
+				if err != nil || requests != 1 {
+					t.Errorf("%s with %+v: got error %v and %d requests", name, tt, err, requests)
+				}
+				continue
+			}
+			if e, ok := err.(Error); !ok || e.ErrorType != InputError || requests != 0 {
+				t.Errorf("%s with %+v: got error %v and %d requests", name, tt, err, requests)
+			}
+		}
 	}
 }
 

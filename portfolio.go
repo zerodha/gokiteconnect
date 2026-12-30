@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/google/go-querystring/query"
 	"github.com/zerodha/gokiteconnect/v4/models"
@@ -276,13 +277,20 @@ func (c *Client) InitiateHoldingsAuth(haps HoldingAuthParams) (HoldingsAuthResp,
 		params.Add("quantity", fmt.Sprintf("%f", hap.Quantity))
 	}
 
+	// Read the api_key before the request, so that the URL matches the credentials that made it.
+	apiKey := c.apiKey
+	if isPAT(c.accessToken) {
+		// The api_key of a Personal Access Token is everything before its last dash
+		apiKey = c.accessToken[:strings.LastIndex(c.accessToken, "-")]
+	}
+
 	var resp HoldingsAuthResp
 	if err := c.doEnvelope(http.MethodPost, URIInitHoldingsAuth, params, nil, &resp); err != nil {
 		return resp, err
 	}
 
 	// Form and set the URL in the response.
-	resp.RedirectURL = genHolAuthURL(c.apiKey, resp.RequestID)
+	resp.RedirectURL = genHolAuthURL(apiKey, resp.RequestID)
 
 	return resp, nil
 }
